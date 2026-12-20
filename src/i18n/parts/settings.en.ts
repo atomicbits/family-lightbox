@@ -172,6 +172,7 @@ export const settings = {
     manifests: (done: number) => `manifests ${count(done)}`,
     lists: "lists…",
     counting: (folder: string) => `counting previews… ${folder}`,
+    waitingForImport: "previews wait for the import",
     copying: (done: number, total: number, gbDone: string, gbTotal: string) => `previews ${count(done)}/${count(total)} · ${gbDone}/${gbTotal} GB`,
     ready: (gb: string) => `${gb} GB of previews ready to fetch`,
     readyNoSize: "previews ready to fetch",

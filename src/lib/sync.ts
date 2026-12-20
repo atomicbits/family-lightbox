@@ -37,7 +37,15 @@ export type SyncState = {
   failed: string[];
   skipped: string[];
   message: string | null;
+  /** The sync stands still while an import runs (F007/S08). */
+  waiting?: boolean;
 };
+
+/** Whether an import has to wait: only during the manifests and lists passes; the previews pass
+ * waits for the import instead (F007/S08). The same rule as `SyncState::blocks_import` in Rust. */
+export function blocksImport(s: SyncState | null | undefined): boolean {
+  return !!s?.running && (s.phase === "manifests" || s.phase === "lists");
+}
 
 /** Measured in F007/S02 and S04: copying previews over SMB runs at about 6 MB/s. */
 const BYTES_PER_SECOND = 6_000_000;
@@ -82,8 +90,10 @@ export function syncLine(s: SyncState | null): SyncLine | null {
     case "lists":
       return { ...base, text: x.lists, cancellable: true };
     case "counting":
+      if (s.waiting) return { ...base, text: x.waitingForImport, cancellable: true };
       return { ...base, text: x.counting(s.folder.split("/").slice(0, 2).join("/")).trimEnd(), cancellable: true };
     case "copying":
+      if (s.waiting) return { ...base, text: x.waitingForImport, cancellable: true };
       return {
         ...base,
         text: x.copying(s.files_done, s.files_total, gb(s.bytes_done), gb(s.bytes_total)),

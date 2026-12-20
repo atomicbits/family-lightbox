@@ -67,6 +67,17 @@ pub struct Plan {
     pub skipped: Vec<String>,
 }
 
+impl Plan {
+    /// Adds another plan to this one (the previews pass plans folder by folder, F007/S08).
+    pub fn absorb(&mut self, other: Plan) {
+        self.entries.extend(other.entries);
+        self.copy_files += other.copy_files;
+        self.copy_bytes += other.copy_bytes;
+        self.kept += other.kept;
+        self.skipped.extend(other.skipped);
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
     Planning,

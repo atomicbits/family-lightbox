@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { confirmText, count, estimate, gb, syncLine, type SyncState } from "./sync";
+import { blocksImport, confirmText, count, estimate, gb, syncLine, type SyncState } from "./sync";
 
 const base: SyncState = {
   phase: "idle", running: false, folder: "", files_done: 0, files_total: 0, bytes_done: 0, bytes_total: 0,
@@ -15,6 +15,18 @@ describe("sync line", () => {
     const copying = syncLine({ ...base, phase: "copying", files_done: 1234, files_total: 13076, bytes_done: 1.2e9, bytes_total: 4.99e9 });
     expect(copying?.text).toBe("previews 1 234/13 076 · 1,2/5,0 GB");
     expect(copying?.cancellable).toBe(true);
+  });
+
+  it("says that the previews wait for an import, which only the manifests and lists refuse", () => {
+    expect(syncLine({ ...base, phase: "counting", running: true, folder: "2023/04", waiting: true }))
+      .toMatchObject({ text: "previews wachten op de import", cancellable: true });
+    expect(syncLine({ ...base, phase: "copying", running: true, waiting: true })?.text).toBe("previews wachten op de import");
+    expect(blocksImport({ ...base, phase: "manifests", running: true })).toBe(true);
+    expect(blocksImport({ ...base, phase: "lists", running: true })).toBe(true);
+    expect(blocksImport({ ...base, phase: "counting", running: true })).toBe(false);
+    expect(blocksImport({ ...base, phase: "copying", running: true })).toBe(false);
+    expect(blocksImport({ ...base, phase: "done" })).toBe(false);
+    expect(blocksImport(null)).toBe(false);
   });
 
   it("asks for confirmation, shows failures in amber, and ends quietly when nothing changed", () => {

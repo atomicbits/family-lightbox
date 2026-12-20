@@ -295,9 +295,21 @@ pub struct AppState {
     /// When the last full count of the previews finished (F007/S07); the sync at start counts only
     /// where something can be new while it is less than a week old.
     pub previews_full_at: Option<String>,
+    /// A full count that didn't finish yet (F007/S08): the next one at start goes on after it.
+    pub previews_counted: Option<Counted>,
     /// The renames of sources (F022) this Mac applied to its working copy and previews, by id.
     #[serde(default)]
     pub renames_applied: Vec<String>,
+}
+
+/// How far a full count of the previews got (F007/S08).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Counted {
+    /// When this full count began; kept for a week at most.
+    pub started_at: String,
+    /// The top-level folders counted with nothing to copy.
+    pub years: Vec<String>,
 }
 
 /// The state, or the default when it is missing or broken (a broken file is left alone).

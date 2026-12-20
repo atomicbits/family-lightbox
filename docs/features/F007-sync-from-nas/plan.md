@@ -1,6 +1,6 @@
 # Feature 7: Sync manifests and previews from the NAS
 
-**Status:** Done (2026-11-04)
+**Status:** Done (2026-11-17)
 **Depends on:** Feature 6 (a connected, readable NAS)
 **Folder:** `F007-sync-from-nas`
 
@@ -113,6 +113,7 @@ moves towards (D13).
 | [S05](stories/S05-background-sync.md) | Running in the background: progress, cancel, when it runs, the line in the header | Done | S03, S04 |
 | [S06](stories/S06-one-file-failing.md) | One file that fails is retried once, then skipped; the sync goes on | Done | S05 |
 | [S07](stories/S07-previews-where-new.md) | The previews pass at start looks only where something can be new; a full count weekly and by hand | Done | S04, S05 |
+| [S08](stories/S08-count-beside-import.md) | The previews pass waits for an import instead of refusing it; newest year first; an interrupted full count goes on where it stopped | Done | S05, S07, F018/S05 |
 
 ## Open points
 

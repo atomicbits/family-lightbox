@@ -373,7 +373,8 @@ async fn import_plan(path: String, app: tauri::AppHandle, paths: State<'_, Paths
 /// One import at a time (F018/S05); the sync and the previews wait for it.
 #[derive(Default)]
 pub struct ImportRunner {
-    running: std::sync::atomic::AtomicBool,
+    /// Shared with the sync, whose previews pass stands still while it is set (F007/S08).
+    running: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl ImportRunner {
@@ -430,8 +431,9 @@ fn run_import(app: &tauri::AppHandle, paths: &Paths, job: &mut import_job::Job) 
 /// Starts importing the source at `path` (F018/S05): plan again, stage, NAS, local, `_imported/`.
 #[tauri::command]
 fn import_start(path: String, app: tauri::AppHandle, paths: State<Paths>, runner: State<ImportRunner>, sync: State<runner::SyncRunner>) -> Result<(), String> {
-    if sync.status().running {
-        return Err(tr!("er loopt een synchronisatie: importeren kan daarna", "a sync is running: import after it"));
+    // the previews pass waits for the import instead (F007/S08)
+    if sync.status().blocks_import() {
+        return Err(tr!("de manifesten worden opgehaald: importeren kan zo meteen", "the manifests are being fetched: import in a moment"));
     }
     if runner.running.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return Err(tr!("er loopt al een import", "an import is running already"));
@@ -476,8 +478,9 @@ fn import_pending(paths: State<Paths>) -> Vec<import_job::Job> {
 
 #[tauri::command]
 fn import_resume(id: String, app: tauri::AppHandle, paths: State<Paths>, runner: State<ImportRunner>, sync: State<runner::SyncRunner>) -> Result<(), String> {
-    if sync.status().running {
-        return Err(tr!("er loopt een synchronisatie: importeren kan daarna", "a sync is running: import after it"));
+    // the previews pass waits for the import instead (F007/S08)
+    if sync.status().blocks_import() {
+        return Err(tr!("de manifesten worden opgehaald: importeren kan zo meteen", "the manifests are being fetched: import in a moment"));
     }
     let mut job = import_job::pending(&paths.library).into_iter().find(|j| j.id == id).ok_or_else(|| tr!("deze import is al afgewerkt", "this import has finished already"))?;
     if runner.running.swap(true, std::sync::atomic::Ordering::SeqCst) {
@@ -1236,7 +1239,7 @@ fn index_status(runner: State<index::IndexRunner>) -> index::IndexState {
 }
 
 /// The two sync jobs for the current settings and mounts.
-fn sync_jobs(paths: &Paths, scope: runner::Scope) -> runner::Jobs {
+fn sync_jobs(paths: &Paths, scope: runner::Scope, hold: Arc<std::sync::atomic::AtomicBool>) -> runner::Jobs {
     let (settings, _) = config::load_settings(&paths.config);
     let found = mounts::find_shares(&mounts::system_mounts(), &settings);
     runner::Jobs {
@@ -1246,6 +1249,7 @@ fn sync_jobs(paths: &Paths, scope: runner::Scope) -> runner::Jobs {
         config_dir: paths.config.clone(),
         free: pull::free_bytes,
         scope,
+        hold,
         confirm_above: pull::CONFIRM_ABOVE,
     }
 }
@@ -1289,9 +1293,11 @@ fn sync_start(
     let scope = if at_launch.is_some() && !runner::full_due(last_full.as_deref(), chrono::Local::now().fixed_offset()) {
         runner::Scope::WhereNew { index: paths.index(), record: paths.config.join(previews_plan::RECORD_FILE) }
     } else {
-        runner::Scope::Full
+        // the weekly full count goes on after an interrupted one; by hand it counts every year
+        runner::Scope::Full { resume: at_launch.is_some() }
     };
-    runner.start(kind, confirmed, sync_jobs(&paths, scope), Arc::new(EventSink(app))).map(|_| ())
+    let hold = app.state::<ImportRunner>().running.clone();
+    runner.start(kind, confirmed, sync_jobs(&paths, scope, hold), Arc::new(EventSink(app))).map(|_| ())
 }
 
 #[tauri::command]

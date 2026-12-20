@@ -4,7 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { actionText, datesText, monthsText, planSummary, progressText, syncedText } from "../lib/importplan";
 import { baseName, layoutText } from "../lib/sources";
 import { doneText, importLine, pendingText, type Importer } from "../lib/importjob";
-import { syncLine, type Sync } from "../lib/sync";
+import { blocksImport, syncLine, type Sync } from "../lib/sync";
 import Progress from "./Progress";
 import { t } from "../i18n";
 import type { Plans } from "../lib/importplans";
@@ -79,7 +79,7 @@ export default function ImportView({ importer, planner, sync, onClose, onOpenSet
         {sync.state?.running && (
           <Progress
             tone="text-neutral-500"
-            text={tx.syncRunning(syncLine(sync.state)?.text ?? tx.busy)}
+            text={(blocksImport(sync.state) ? tx.syncRunning : tx.syncBeside)(syncLine(sync.state)?.text ?? tx.busy)}
             done={sync.state.phase === "copying" ? sync.state.bytes_done : sync.state.phase === "manifests" ? sync.state.files_done : undefined}
             total={sync.state.phase === "copying" ? sync.state.bytes_total : sync.state.phase === "manifests" ? sync.state.files_total : undefined}
           />
@@ -122,9 +122,9 @@ export default function ImportView({ importer, planner, sync, onClose, onOpenSet
                 </button>
                 <button
                   className={button}
-                  disabled={!!importer.running || !!progress || !!f.problem || !!sync.state?.running}
+                  disabled={!!importer.running || !!progress || !!f.problem || blocksImport(sync.state)}
                   title={
-                    sync.state?.running ? tx.tipSyncRunning
+                    blocksImport(sync.state) ? tx.tipSyncRunning
                     : !plan ? tx.tipPlanFirst
                     : f.kind === "synced" ? tx.tipSynced
                     : f.kind === "card" ? tx.tipCard

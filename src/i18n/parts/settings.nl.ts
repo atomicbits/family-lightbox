@@ -166,6 +166,7 @@ export const settings: typeof En = {
     manifests: (done) => `manifesten ${count(done)}`,
     lists: "lijsten…",
     counting: (folder) => `previews tellen… ${folder}`,
+    waitingForImport: "previews wachten op de import",
     copying: (done, total, gbDone, gbTotal) => `previews ${count(done)}/${count(total)} · ${gbDone}/${gbTotal} GB`,
     ready: (gb) => `${gb} GB previews klaar om op te halen`,
     readyNoSize: "previews klaar om op te halen",

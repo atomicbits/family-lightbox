@@ -49,6 +49,16 @@ pub struct SyncState {
     pub skipped: Vec<String>,
     /// A failure, or the space message.
     pub message: Option<String>,
+    /// The sync stands still while an import runs (F007/S08).
+    pub waiting: bool,
+}
+
+impl SyncState {
+    /// Whether an import has to wait: only during the manifests and lists passes, which copy the
+    /// files an import writes. The previews pass waits for the import instead (F007/S08).
+    pub fn blocks_import(&self) -> bool {
+        self.running && matches!(self.phase, Phase::Manifests | Phase::Lists)
+    }
 }
 
 pub trait Sink: Send + Sync + 'static {
@@ -72,6 +82,8 @@ pub struct YearWatch {
 }
 
 pub const REBUILD_EVERY: Duration = Duration::from_secs(120);
+/// How often a sync that waits for an import looks whether it ended.
+const HOLD_POLL: Duration = Duration::from_millis(200);
 
 impl YearWatch {
     pub fn on_copy(&mut self, now: Instant, folder: &str) -> bool {
@@ -150,6 +162,8 @@ pub struct Jobs {
     pub free: fn(&Path) -> Option<u64>,
     /// Which previews the pass counts (F007/S07).
     pub scope: Scope,
+    /// While set, the sync stands still (F007/S08): an import runs.
+    pub hold: Arc<AtomicBool>,
     /// Above this the first previews pass on this Mac asks first (`pull::CONFIRM_ABOVE`).
     pub confirm_above: u64,
 }
@@ -157,7 +171,8 @@ pub struct Jobs {
 /// Every year of the previews, or at start only where something can be new (F007/S07).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Scope {
-    Full,
+    /// With `resume`, the years an interrupted full count kept as counted are skipped (F007/S08).
+    Full { resume: bool },
     /// The years whose manifests this sync changed and those with photos the index has without a
     /// preview, apart from the previews this Mac failed to make (`record`); full when the index
     /// can't be read.
@@ -206,12 +221,59 @@ pub struct SyncRunner {
     launched: Arc<AtomicBool>,
 }
 
-/// Keeps the moment of a full count that finished (F007/S07); a failure to write only means the
-/// next start counts in full again.
+/// Keeps the moment of a full count that finished (F007/S07) and drops how far it got; a failure
+/// to write only means the next start counts in full again.
 fn record_full_count(config_dir: &Path) {
     let mut state = config::load_state(config_dir);
     state.previews_full_at = Some(chrono::Local::now().fixed_offset().to_rfc3339());
+    state.previews_counted = None;
     let _ = config::save_state(config_dir, &state);
+}
+
+/// The years an interrupted full count kept as counted (F007/S08), unless it began more than
+/// `FULL_EVERY` ago.
+pub fn counted_years(counted: Option<&config::Counted>, now: chrono::DateTime<chrono::FixedOffset>) -> Vec<String> {
+    match counted {
+        Some(c) if chrono::DateTime::parse_from_rfc3339(&c.started_at).is_ok_and(|t| now - t <= FULL_EVERY) => c.years.clone(),
+        _ => Vec::new(),
+    }
+}
+
+/// Where a full count begins: after the years kept (`resume`), or from nothing. Returns the years
+/// to skip.
+fn begin_full_count(config_dir: &Path, resume: bool) -> Vec<String> {
+    let now = chrono::Local::now().fixed_offset();
+    let mut state = config::load_state(config_dir);
+    let kept = if resume { counted_years(state.previews_counted.as_ref(), now) } else { Vec::new() };
+    if kept.is_empty() {
+        state.previews_counted = Some(config::Counted { started_at: now.to_rfc3339(), years: Vec::new() });
+        let _ = config::save_state(config_dir, &state);
+    }
+    kept
+}
+
+/// Keeps a year of a full count that had nothing to copy.
+fn record_counted_year(config_dir: &Path, year: &str) {
+    let mut state = config::load_state(config_dir);
+    if let Some(c) = state.previews_counted.as_mut() {
+        if !c.years.iter().any(|y| y == year) {
+            c.years.push(year.to_string());
+        }
+        let _ = config::save_state(config_dir, &state);
+    }
+}
+
+/// The top-level folders of a share, newest year first.
+fn top_level(remote: &Path) -> Result<Vec<String>, String> {
+    let entries = std::fs::read_dir(remote).map_err(|e| format!("{}: {e}", remote.display()))?;
+    let mut names: Vec<String> = entries.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| !sync::excluded(n)).collect();
+    newest_first(&mut names);
+    Ok(names)
+}
+
+/// Newest year first: where something can have changed (F007/S08).
+pub fn newest_first(names: &mut [String]) {
+    names.sort_by(|a, b| b.cmp(a));
 }
 
 impl SyncRunner {
@@ -278,6 +340,14 @@ impl SyncRunner {
             if throttle.lock().map(|mut t| t.should_emit(Instant::now(), phase)).unwrap_or(true) {
                 sink.progress(&s);
             }
+            // an import runs: stand still until it ends, so it has the connection to itself (S08)
+            if jobs.hold.load(Ordering::Relaxed) && !self.cancel.load(Ordering::Relaxed) {
+                sink.progress(&self.update(|s| s.waiting = true));
+                while jobs.hold.load(Ordering::Relaxed) && !self.cancel.load(Ordering::Relaxed) {
+                    std::thread::sleep(HOLD_POLL);
+                }
+                sink.progress(&self.update(|s| s.waiting = false));
+            }
         };
 
         if kind == Kind::All {
@@ -325,11 +395,11 @@ impl SyncRunner {
             }
         }
 
-        let mut job = match jobs.previews {
-            Ok(j) => j,
+        let mut job = match &jobs.previews {
+            Ok(j) => Job { remote: j.remote.clone(), local: j.local.clone(), filter: j.filter, only: j.only.clone(), max_depth: j.max_depth },
             // Without a Previews mount only the manifests run.
             Err(_) if kind == Kind::All => return self.finish(sink, Phase::Done, None),
-            Err(e) => return self.finish(sink, Phase::Failed, Some(e)),
+            Err(e) => return self.finish(sink, Phase::Failed, Some(e.clone())),
         };
         // At start, only the years where something can be new (F007/S07).
         if let (Kind::All, Scope::WhereNew { index, record }) = (kind, &jobs.scope) {
@@ -358,16 +428,45 @@ impl SyncRunner {
             None => {
                 let s = self.update(|s| s.phase = Phase::Counting);
                 sink.progress(&s);
-                match sync::plan(&job, &mut |p| report(Phase::Counting, p), &self.cancel) {
-                    Ok(p) => {
-                        if full {
-                            record_full_count(&jobs.config_dir);
-                        }
-                        (job, p)
+                // one top-level folder at a time, newest first; a full count keeps the years with
+                // nothing to copy, so an interrupted one goes on after them (F007/S08)
+                let only = job.only.take();
+                let (years, done) = match &only {
+                    Some(years) => {
+                        let mut years = years.clone();
+                        newest_first(&mut years);
+                        (years, Vec::new())
                     }
-                    Err(sync::Stop::Cancelled) => return self.finish(sink, Phase::Cancelled, None),
-                    Err(sync::Stop::Failed(e)) => return self.finish(sink, Phase::Failed, Some(e)),
+                    None => match top_level(&job.remote) {
+                        Ok(years) => (years, begin_full_count(&jobs.config_dir, matches!(jobs.scope, Scope::Full { resume: true }))),
+                        Err(e) => return self.finish(sink, Phase::Failed, Some(e)),
+                    },
+                };
+                let mut plan = sync::Plan::default();
+                for year in years.iter().filter(|y| !done.contains(y)) {
+                    job.only = Some(vec![year.clone()]);
+                    match sync::plan(&job, &mut |p| report(Phase::Counting, p), &self.cancel) {
+                        Ok(p) => {
+                            if full {
+                                // a share that went away reads as an empty year: not kept as counted
+                                if let Err(e) = std::fs::read_dir(&job.remote) {
+                                    return self.finish(sink, Phase::Failed, Some(format!("{}: {e}", job.remote.display())));
+                                }
+                                if p.copy_files == 0 {
+                                    record_counted_year(&jobs.config_dir, year);
+                                }
+                            }
+                            plan.absorb(p);
+                        }
+                        Err(sync::Stop::Cancelled) => return self.finish(sink, Phase::Cancelled, None),
+                        Err(sync::Stop::Failed(e)) => return self.finish(sink, Phase::Failed, Some(e)),
+                    }
                 }
+                job.only = only;
+                if full {
+                    record_full_count(&jobs.config_dir);
+                }
+                (job, plan)
             }
         };
         let summary = pull::summarize(&plan, (jobs.free)(&job.local), &config::load_state(&jobs.config_dir), jobs.confirm_above);
@@ -494,7 +593,8 @@ mod tests {
             previews: Ok(Job { remote: pv_r.into(), local: pv_l.into(), filter: pull::is_preview, only: None, max_depth: None }),
             config_dir: cfg.into(),
             free: plenty,
-            scope: Scope::Full,
+            scope: Scope::Full { resume: false },
+            hold: Arc::default(),
             // the tests' files are bytes: every first pass asks, as a large one would
             confirm_above: 0,
         }
@@ -628,6 +728,108 @@ mod tests {
         let rec = Arc::new(Recorder::default());
         runner.start(Kind::All, false, jobs(lib_r, lib_l, pv_r, pv_l, cfg), rec.clone()).unwrap().join().unwrap();
         assert_eq!(runner.status().summary.unwrap().copy_files, 2);
+    }
+
+    #[test]
+    fn the_newest_year_is_counted_first() {
+        let mut names: Vec<String> = ["2004", "2026", "0000", "2019"].iter().map(|s| s.to_string()).collect();
+        newest_first(&mut names);
+        assert_eq!(names, ["2026", "2019", "2004", "0000"]);
+        let d = tempfile::tempdir().unwrap();
+        put(d.path(), "2022/07/a.JPG.jpg", "a");
+        put(d.path(), "2024/07/a.JPG.jpg", "a");
+        put(d.path(), "@eaDir/x.jpg", "x");
+        assert_eq!(top_level(d.path()).unwrap(), ["2024", "2022"]);
+    }
+
+    #[test]
+    fn the_sync_waits_while_an_import_runs() {
+        let d: Vec<_> = (0..5).map(|_| tempfile::tempdir().unwrap()).collect();
+        let (lib_r, lib_l, pv_r, pv_l, cfg) = (d[0].path(), d[1].path(), d[2].path(), d[3].path(), d[4].path());
+        put(pv_r, "2026/07/a.JPG.jpg", "a");
+        config::save_state(cfg, &config::AppState { previews_confirmed_at: Some("2026-10-27T08:00:00+01:00".into()), ..Default::default() }).unwrap();
+        let j = jobs(lib_r, lib_l, pv_r, pv_l, cfg);
+        let hold = j.hold.clone();
+        hold.store(true, Ordering::Relaxed);
+        let runner = SyncRunner::default();
+        let handle = runner.start(Kind::Previews, false, j, Arc::new(Recorder::default())).unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        while !runner.status().waiting && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let st = runner.status();
+        assert!(st.waiting && st.running, "{st:?}");
+        assert!(!st.blocks_import(), "the previews pass doesn't refuse an import");
+        assert!(!pv_l.join("2026/07/a.JPG.jpg").exists(), "nothing copied while the import runs");
+        hold.store(false, Ordering::Relaxed);
+        handle.join().unwrap();
+        let st = runner.status();
+        assert_eq!((st.phase, st.previews_copied, st.waiting), (Phase::Done, 1, false));
+
+        // cancelling works while it waits
+        put(pv_r, "2026/08/b.JPG.jpg", "b");
+        let j = jobs(lib_r, lib_l, pv_r, pv_l, cfg);
+        j.hold.store(true, Ordering::Relaxed);
+        let handle = runner.start(Kind::Previews, false, j, Arc::new(Recorder::default())).unwrap();
+        while !runner.status().waiting && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        runner.cancel();
+        handle.join().unwrap();
+        assert_eq!(runner.status().phase, Phase::Cancelled);
+    }
+
+    #[test]
+    fn only_the_manifests_and_lists_passes_refuse_an_import() {
+        let st = |phase, running| SyncState { phase, running, ..Default::default() };
+        assert!(st(Phase::Manifests, true).blocks_import());
+        assert!(st(Phase::Lists, true).blocks_import());
+        assert!(!st(Phase::Counting, true).blocks_import());
+        assert!(!st(Phase::Copying, true).blocks_import());
+        assert!(!st(Phase::Done, false).blocks_import());
+    }
+
+    #[test]
+    fn a_full_count_goes_on_after_the_years_kept() {
+        let d: Vec<_> = (0..5).map(|_| tempfile::tempdir().unwrap()).collect();
+        let (lib_r, lib_l, pv_r, pv_l, cfg) = (d[0].path(), d[1].path(), d[2].path(), d[3].path(), d[4].path());
+        put(pv_r, "2022/07/a.JPG.jpg", "a");
+        put(pv_r, "2023/07/b.JPG.jpg", "b");
+        let now = chrono::Local::now().fixed_offset();
+        let keep = |years: &[&str], at: chrono::DateTime<chrono::FixedOffset>| {
+            let counted = config::Counted { started_at: at.to_rfc3339(), years: years.iter().map(|y| y.to_string()).collect() };
+            config::save_state(cfg, &config::AppState { previews_counted: Some(counted), ..Default::default() }).unwrap();
+        };
+        let run = |resume: bool| {
+            let runner = SyncRunner::default();
+            let j = Jobs { scope: Scope::Full { resume }, ..jobs(lib_r, lib_l, pv_r, pv_l, cfg) };
+            runner.start(Kind::All, false, j, Arc::new(Recorder::default())).unwrap().join().unwrap();
+            runner.status().summary.unwrap().copy_files
+        };
+
+        // at start: 2022 was counted with nothing to copy, so only 2023 is looked at
+        keep(&["2022"], now);
+        assert_eq!(run(true), 1);
+        let st = config::load_state(cfg);
+        assert!(st.previews_full_at.is_some() && st.previews_counted.is_none(), "finished: nothing kept");
+
+        // by hand: every year
+        keep(&["2022"], now);
+        assert_eq!(run(false), 2);
+
+        // kept more than a week ago: every year
+        keep(&["2022"], now - chrono::Duration::days(8));
+        assert_eq!(run(true), 2);
+        assert!(counted_years(Some(&config::Counted { started_at: "nonsense".into(), years: vec!["2022".into()] }), now).is_empty());
+
+        // a year with nothing to copy is kept, once; without a count going on nothing is kept
+        keep(&[], now);
+        record_counted_year(cfg, "2024");
+        record_counted_year(cfg, "2024");
+        assert_eq!(config::load_state(cfg).previews_counted.unwrap().years, ["2024"]);
+        assert_eq!(begin_full_count(cfg, true), ["2024"]);
+        assert!(begin_full_count(cfg, false).is_empty());
+        assert!(config::load_state(cfg).previews_counted.unwrap().years.is_empty(), "by hand starts from nothing");
     }
 
     #[test]
