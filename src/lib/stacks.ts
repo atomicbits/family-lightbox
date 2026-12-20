@@ -61,8 +61,9 @@ export function tilesOf(s: Stack, v: View): Member[] {
   return v.unfolded.has(s.id) ? vis : folded(vis, v.marks);
 }
 
-/** A month's tiles: its (visible) items by date taken, with each stack that stands here together
- * at the place of its first photo, and the photos of stacks standing elsewhere left out. */
+/** A month's tiles, newest first (F001/S03): its (visible) items, given by date taken, with each
+ * stack that stands here together at the place of its first photo, and the photos of stacks
+ * standing elsewhere left out. Built oldest first, as the stacks are defined, and turned round. */
 export function arrange(month: string, items: Item[], ids: Record<string, string>, v: View): Item[] {
   const out: Item[] = [];
   const placed = new Set<string>();
@@ -73,7 +74,7 @@ export function arrange(month: string, items: Item[], ids: Record<string, string
     placed.add(s.id);
     out.push(...tilesOf(s, v));
   }
-  return out;
+  return out.reverse();
 }
 
 /** How many tiles a month has more (or fewer) than visible photos, because of its stacks; and

@@ -24,7 +24,7 @@ previews, look at one photo large, and get to the original when they need it.
 - **Month list** (`MonthList.tsx`): months grouped by year with photo, video and preview counts;
   folders without a month (for example `2012/scans Peter`) are shown by their name.
 - **Grid** (`Grid.tsx`): a virtualized grid of thumbnails (`@tanstack/react-virtual`), sorted by
-  capture time, sidecars left out. The arrow keys move the selection (up and down by a row,
+  capture time (within a month the newest first since S03), sidecars left out. The arrow keys move the selection (up and down by a row,
   `lib/grid.ts`), and space or Enter opens it. The number of columns follows the window width;
   rows are centred, and the grid never scrolls sideways. A slider in the header sets the tile size
   (96–320 px, remembered on this Mac). Thumbnails are 400 px, so above about 200 px they soften a
@@ -57,6 +57,7 @@ The first version was built before this process and has no stories. Changes sinc
 |---|---|---|---|
 | [S01](stories/S01-continuous-timeline.md) | One continuous grid across months and years | Done | — |
 | [S02](stories/S02-window-size.md) | The window opens at the size and place it had, fitted to a smaller screen | Done | — |
+| [S03](stories/S03-newest-first-within-a-month.md) | Within a month the newest photo first, as the months themselves; in a list too | Built, to check in the app | S01, F003/S04, F015/S02 |
 
 ## Small changes
 

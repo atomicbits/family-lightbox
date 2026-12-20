@@ -53,7 +53,8 @@ import { t } from "./i18n";
 const toSections = (months: MonthSummary[]): Section[] =>
   months.map((m) => ({ month: m.month, count: shownCount(m) }));
 
-/** A list's photos for the grid (F003/S04): grouped by month, newest month first. */
+/** A list's photos for the grid (F003/S04): grouped by month, newest month first, and in a month
+ * the newest photo first (F001/S03); `rows` come by date taken. */
 type ListView = { id: string; sections: Section[]; byMonth: Map<string, Item[]>; total: number; missing: number };
 
 function toListView(id: string, rows: (Item & { month: string })[], missing: number): ListView {
@@ -62,6 +63,7 @@ function toListView(id: string, rows: (Item & { month: string })[], missing: num
     if (!byMonth.has(month)) byMonth.set(month, []);
     byMonth.get(month)!.push(item);
   }
+  for (const items of byMonth.values()) items.reverse();
   const sections = [...byMonth.keys()].sort().reverse().map((month) => ({ month, count: byMonth.get(month)!.length }));
   return { id, sections, byMonth, total: rows.length, missing };
 }

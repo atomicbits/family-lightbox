@@ -16,12 +16,12 @@ const view = (over: Partial<View> = {}): View => ({
 const hashes = (items: { hash: string }[]) => items.map((i) => i.hash);
 
 describe("stacks in the grid", () => {
-  it("folds a stack to its first photo, at its place, leaving the other device's photos", () => {
-    expect(hashes(arrange("2026/07", month, ids, view()))).toEqual(["a1", "l1", "l2"]);
+  it("folds a stack to its first photo, at its place, leaving the other device's photos; newest first", () => {
+    expect(hashes(arrange("2026/07", month, ids, view()))).toEqual(["l2", "l1", "a1"]);
   });
 
-  it("unfolds it with all its photos together, in the order taken", () => {
-    expect(hashes(arrange("2026/07", month, ids, view({ unfolded: new Set(["s"]) })))).toEqual(["a1", "a2", "a3", "a4", "l1", "l2"]);
+  it("unfolds it with all its photos together, from the newest to the oldest", () => {
+    expect(hashes(arrange("2026/07", month, ids, view({ unfolded: new Set(["s"]) })))).toEqual(["l2", "l1", "a4", "a3", "a2", "a1"]);
   });
 
   it("shows hearts and 4–5 stars, else the most stars, else the first", () => {
@@ -36,7 +36,7 @@ describe("stacks in the grid", () => {
     const b1 = m("b1", "2026-07-31T23:58", "2026/07"), b2 = m("b2", "2026-08-01T00:01", "2026/08");
     const v: View = { ...view(), stacks: buildStacks([b1, b2], { b1: "t", b2: "t" }), unfolded: new Set(["t"]) };
     const ids2 = { b1: "t", b2: "t" };
-    expect(hashes(arrange("2026/07", [b1], ids2, v))).toEqual(["b1", "b2"]);
+    expect(hashes(arrange("2026/07", [b1], ids2, v))).toEqual(["b2", "b1"]);
     expect(hashes(arrange("2026/08", [b2], ids2, v))).toEqual([]);
     expect(stackDelta("2026/07", v)).toEqual({ delta: 1, stacks: 1 });
     expect(stackDelta("2026/08", v)).toEqual({ delta: -1, stacks: 0 });
@@ -45,7 +45,7 @@ describe("stacks in the grid", () => {
   it("leaves hidden photos out, and moves the stack to its first visible one", () => {
     const v = view({ isHidden: (x) => x.hash === "a1" });
     const items = month.filter((i) => i.hash !== "a1");
-    expect(hashes(arrange("2026/07", items, ids, v))).toEqual(["l1", "a2", "l2"]);
+    expect(hashes(arrange("2026/07", items, ids, v))).toEqual(["l2", "a2", "l1"]);
   });
 
   it("counts the tiles a month loses to its folded stacks", () => {
@@ -87,10 +87,10 @@ describe("stacks with a filter", () => {
     const marks = { ratings: { a2: r(3), a3: r(3) }, hearts: {} };
     // the filter lets a2, a3 and a4 through (say: ≤ 3 stars or no stars); a1 doesn't match
     const v = view({ marks, isHidden: (x) => x.hash === "a1" });
-    expect(hashes(arrange("2026/07", month.filter((i) => i.hash !== "a1"), ids, v))).toEqual(["l1", "a2", "a3", "l2"]);
+    expect(hashes(arrange("2026/07", month.filter((i) => i.hash !== "a1"), ids, v))).toEqual(["l2", "a3", "a2", "l1"]);
     // nothing of the stack matches: only the other device's photos
     const none = view({ isHidden: (x) => x.hash.startsWith("a") });
-    expect(hashes(arrange("2026/07", [l1, l2], ids, none))).toEqual(["l1", "l2"]);
+    expect(hashes(arrange("2026/07", [l1, l2], ids, none))).toEqual(["l2", "l1"]);
     expect(stackDelta("2026/07", none)).toEqual({ delta: 0, stacks: 0 });
   });
 });
